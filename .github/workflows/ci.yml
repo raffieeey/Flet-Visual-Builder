@@ -49,6 +49,7 @@ jobs:
           /tmp/verify/bin/pip install dist/*.whl
           /tmp/verify/bin/python -c "import flet_visual_builder, flet_visual_builder.cli; print(flet_visual_builder.__version__)"
           /tmp/verify/bin/flet-visual-builder --version
+          /tmp/verify/bin/flet-visual-builder --help
       - uses: actions/upload-artifact@v4
         with:
           name: dist

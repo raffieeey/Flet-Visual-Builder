@@ -124,15 +124,15 @@ test = [
 
 [[package]]
 name = "flet-visual-builder"
-version = "0.2.0"
+version = "0.3.0"
 source = { editable = "." }
 dependencies = [
+    { name = "black" },
     { name = "flet" },
 ]
 
 [package.optional-dependencies]
 dev = [
-    { name = "black" },
     { name = "flet", extra = ["test"] },
     { name = "pytest" },
     { name = "pytest-asyncio" },
@@ -144,7 +144,7 @@ web = [
 
 [package.metadata]
 requires-dist = [
-    { name = "black", marker = "extra == 'dev'", specifier = "==25.1.0" },
+    { name = "black", specifier = "==25.1.0" },
     { name = "fastapi", marker = "extra == 'web'", specifier = "==0.115.12" },
     { name = "flet", specifier = "==1.0.1" },
     { name = "flet", extras = ["test"], marker = "extra == 'dev'", specifier = "==1.0.1" },
