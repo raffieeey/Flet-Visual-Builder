@@ -5,7 +5,9 @@ from __future__ import annotations
 import py_compile
 import tempfile
 from pathlib import Path
+from types import SimpleNamespace
 
+import flet as ft
 import pytest
 
 from flet_visual_builder.app_context import Refresh, Workspace
@@ -134,6 +136,19 @@ def test_app_build_mounts_every_panel(tmp_path, monkeypatch) -> None:
     ):
         host = getattr(ws._panels[0].shell.mounts, name)
         assert host.content is not None, name
+
+
+def test_app_build_intercepts_the_native_close(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("FLET_VISUAL_BUILDER_HOME", str(tmp_path))
+    from flet_visual_builder.ui.app import build
+
+    page = FakePage()
+    build(page)
+    assert page.window.prevent_close is True
+    assert callable(page.window.on_event)
+
+    page.window.on_event(SimpleNamespace(type=ft.WindowEventType.CLOSE))
+    assert "destroy" in page.tasks
 
 
 def test_rename_preserves_undo_history(tmp_path: Path) -> None:

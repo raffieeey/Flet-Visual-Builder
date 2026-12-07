@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import flet as ft
@@ -217,3 +218,120 @@ def test_write_export_refuses_existing_files_without_the_prompt(
 
     assert actions._write_export(target) is False
     assert target.read_text(encoding="utf-8") == "# keep me\n"
+
+
+def test_save_as_asks_before_replacing_another_project(tmp_path: Path) -> None:
+    ws, actions, page = make(tmp_path)
+    target = tmp_path / "existing.fvb.json"
+    target.write_text('{"keep": true}', encoding="utf-8")
+
+    actions._save_path(tmp_path / "existing")  # Save adds the .fvb.json suffix
+
+    prompts = _prompts(page)
+    assert len(prompts) == 1, "Save As must ask before replacing another project"
+    assert prompts[0].title.value == "Replace existing project?"
+    assert target.read_text(encoding="utf-8") == '{"keep": true}'
+
+
+def test_save_as_keep_file_leaves_the_other_project_alone(tmp_path: Path) -> None:
+    ws, actions, page = make(tmp_path)
+    target = tmp_path / "existing.fvb.json"
+    target.write_text('{"keep": true}', encoding="utf-8")
+
+    actions._save_path(target)
+    page.dialogs[-1].actions[0].on_click(None)  # Keep file
+
+    assert target.read_text(encoding="utf-8") == '{"keep": true}'
+    assert ws.session.path is None
+
+
+def test_save_as_replace_writes_the_project(tmp_path: Path) -> None:
+    ws, actions, page = make(tmp_path)
+    target = tmp_path / "existing.fvb.json"
+    target.write_text('{"keep": true}', encoding="utf-8")
+
+    actions._save_path(target)
+    page.dialogs[-1].actions[1].on_click(None)  # Replace
+
+    payload = json.loads(target.read_text(encoding="utf-8"))
+    assert payload["name"] == "Welcome"
+    assert ws.session.path == target.resolve()
+    assert ws.session.dirty is False
+
+
+def test_save_as_to_the_current_file_does_not_prompt(tmp_path: Path) -> None:
+    ws, actions, page = make(tmp_path)
+    target = tmp_path / "current.fvb.json"
+    ws.save_to(target)
+    ws.insert("Text", ws.project.root_ids[0], "controls", 0)
+
+    actions._save_path(target)
+
+    assert _prompts(page) == []
+    assert ws.session.dirty is False
+
+
+def test_close_with_unsaved_changes_asks_first(tmp_path: Path) -> None:
+    ws, actions, page = make(tmp_path)
+    page.window.prevent_close = True  # installed by build()'s close guard
+    ws.insert("Text", ws.project.root_ids[0], "controls", 0)
+    before = set(ws.project.nodes)
+
+    actions.close_window()
+
+    prompts = _prompts(page)
+    assert len(prompts) == 1, "closing must ask before dropping unsaved edits"
+    assert prompts[0].title.value == "Discard unsaved changes?"
+    assert prompts[0].actions[1].content == "Discard and close"
+    assert set(ws.project.nodes) == before
+    assert page.window.prevent_close is True
+    assert "destroy" not in page.tasks
+
+
+def test_close_keep_editing_keeps_the_window_open(tmp_path: Path) -> None:
+    ws, actions, page = make(tmp_path)
+    page.window.prevent_close = True  # installed by build()'s close guard
+    ws.insert("Text", ws.project.root_ids[0], "controls", 0)
+
+    actions.close_window()
+    page.dialogs[-1].actions[0].on_click(None)  # Keep editing
+
+    assert page.window.prevent_close is True
+    assert "destroy" not in page.tasks
+    assert ws.session.dirty is True
+
+
+def test_close_discard_drops_recovery_and_closes(tmp_path: Path) -> None:
+    ws, actions, page = make(tmp_path)
+    ws.insert("Text", ws.project.root_ids[0], "controls", 0)
+    ws.flush_autosave()
+    assert ws.session.autosave_path.exists()
+
+    actions.close_window()
+    page.dialogs[-1].actions[1].on_click(None)  # Discard and close
+
+    assert not ws.session.autosave_path.exists()
+    assert page.window.prevent_close is False
+    assert page.tasks[-1] == "destroy"
+
+
+def test_close_clean_document_closes_and_keeps_recovery(tmp_path: Path) -> None:
+    ws, actions, page = make(tmp_path)
+
+    actions.close_window()
+
+    assert _prompts(page) == []
+    assert page.window.prevent_close is False
+    assert page.tasks[-1] == "destroy"
+    assert ws.session.autosave_path.exists()
+
+
+def test_late_session_close_cannot_restore_discarded_work(tmp_path: Path) -> None:
+    ws, actions, page = make(tmp_path)
+    ws.insert("Text", ws.project.root_ids[0], "controls", 0)
+
+    actions.close_window()
+    page.dialogs[-1].actions[1].on_click(None)  # Discard and close
+    ws.flush_autosave()  # a session-close event arriving after the window is gone
+
+    assert not ws.session.autosave_path.exists()

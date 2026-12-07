@@ -159,6 +159,7 @@ class Workspace:
         self._autosave_due = False
         self._autosave_running = False
         self._closed = False
+        self._recovery_dropped = False
         self.editor.selection = project.root_ids[0] if project.root_ids else None
         self.editor.active_screen = self.editor.selection
 
@@ -302,12 +303,24 @@ class Workspace:
         except Exception:
             pass
 
-    def close(self) -> None:
-        self._closed = True
+    def flush_autosave(self) -> None:
+        """Persist a recovery copy without ending the session."""
+        if self._recovery_dropped:
+            return
         try:
             self.session.write_autosave(self.repository, self.project, self.revision)
         except Exception:
             pass
+
+    def close(self, *, autosave: bool = True) -> None:
+        """End the session; ``autosave=False`` also drops the recovery copy."""
+        self._closed = True
+        self._autosave_due = False
+        if not autosave:
+            self._recovery_dropped = True
+            self.session.clear_autosave()
+        elif not self._recovery_dropped:
+            self.flush_autosave()
 
     # ── commands ──────────────────────────────────────────────────────
     def _command_id(self, prefix: str) -> str:
@@ -703,10 +716,20 @@ class Workspace:
         self.toast(f"{head}{extra}", "error")
 
     # ── persistence ───────────────────────────────────────────────────
-    def save_to(self, path: str | Path) -> PersistenceResult:
-        target = Path(path)
+    def project_path(self, path: str | Path) -> Path:
+        """Resolve a user-entered path to the file Save writes.
+
+        A path without the ``.json`` suffix gets ``.fvb.json`` appended; this
+        is the same rule :meth:`save_to` applies, exposed so callers can check
+        for an existing file before replacing it.
+        """
+        target = Path(path).expanduser()
         if target.suffix != ".json":
             target = target.with_suffix(".fvb.json")
+        return target
+
+    def save_to(self, path: str | Path) -> PersistenceResult:
+        target = self.project_path(path)
         result = self.repository.save(self.project, target)
         if result.ok:
             self.session.set_path(target, saved=True)
@@ -764,6 +787,8 @@ class Workspace:
             while self._autosave_due:
                 self._autosave_due = False
                 await asyncio.sleep(0.9)
+            if self._recovery_dropped:
+                return
             self.session.write_autosave(self.repository, self.project, self.revision)
         except Exception:
             pass

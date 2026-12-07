@@ -62,7 +62,20 @@ class FileActions:
 
     def _save_path(self, path: Path) -> None:
         self._close_dialog()
-        self.ws.save_to(path)
+        target = self.ws.project_path(path)
+        current = self.ws.session.path
+        if target.exists() and target.resolve() != current:
+            self._confirm_replace(
+                target,
+                title="Replace existing project?",
+                message=(
+                    f"{target} already exists. Saving replaces that project file, "
+                    "including any changes made outside this builder."
+                ),
+                action=lambda: self.ws.save_to(target),
+            )
+            return
+        self.ws.save_to(target)
 
     def export_code(self) -> None:
         if self.ws.artifact() is None:
@@ -80,7 +93,15 @@ class FileActions:
         self._close_dialog()
         target = self._export_target(path)
         if target.exists():
-            self._confirm_replace(target)
+            self._confirm_replace(
+                target,
+                title="Replace existing file?",
+                message=(
+                    f"{target} already exists. Exporting replaces it, including "
+                    "any changes made outside this builder."
+                ),
+                action=lambda: self._write_export(target, replace=True),
+            )
             return
         self._write_export(target)
 
@@ -114,22 +135,29 @@ class FileActions:
         self.ws.toast(f"Exported {path.name}", "success")
         return True
 
-    def _confirm_replace(self, target: Path) -> None:
+    def _confirm_replace(
+        self,
+        target: Path,
+        *,
+        title: str,
+        message: str,
+        action: Callable[[], object],
+        replace_label: str = "Replace",
+    ) -> None:
+        """Ask before a write replaces a file the user may have edited."""
+
         def replace(event: ft.ControlEvent) -> None:
             self._close_dialog()
-            self._write_export(target, replace=True)
+            action()
 
         self._show(
             ft.AlertDialog(
                 modal=True,
-                title=ft.Text("Replace existing file?"),
-                content=ft.Text(
-                    f"{target} already exists. Exporting replaces it, including "
-                    "any changes made outside this builder."
-                ),
+                title=ft.Text(title),
+                content=ft.Text(message),
                 actions=[
                     ft.TextButton("Keep file", on_click=lambda e: self._close_dialog()),
-                    ft.TextButton("Replace", on_click=replace),
+                    ft.TextButton(replace_label, on_click=replace),
                 ],
                 actions_alignment=ft.MainAxisAlignment.END,
             )
@@ -170,11 +198,17 @@ class FileActions:
 
         self._confirm_discard(replace_document)
 
-    def _confirm_discard(self, proceed: Callable[[], object]) -> None:
+    def _confirm_discard(
+        self,
+        proceed: Callable[[], object],
+        *,
+        message: str = "The current document has changes that are not on disk.",
+        discard_label: str = "Discard",
+    ) -> None:
         """Run ``proceed``, first asking when the document is dirty.
 
-        Shared by New and Open so both replace the editor through the same
-        prompt instead of silently dropping unsaved changes.
+        Shared by New, Open, and window close so every path that throws away
+        the editor's contents asks through one prompt.
         """
         if not self.ws.session.dirty:
             proceed()
@@ -188,15 +222,46 @@ class FileActions:
             ft.AlertDialog(
                 modal=True,
                 title=ft.Text("Discard unsaved changes?"),
-                content=ft.Text(
-                    "The current document has changes that are not on disk."
-                ),
+                content=ft.Text(message),
                 actions=[
                     ft.TextButton(
                         "Keep editing", on_click=lambda e: self._close_dialog()
                     ),
-                    ft.TextButton("Discard", on_click=discard),
+                    ft.TextButton(discard_label, on_click=discard),
                 ],
                 actions_alignment=ft.MainAxisAlignment.END,
             )
         )
+
+    # ── window ────────────────────────────────────────────────────────
+    def close_window(self) -> None:
+        """Handle the native close request; unsaved edits can still object."""
+        if not self.ws.session.dirty:
+            self._quit(keep_recovery=True)
+            return
+        self._confirm_discard(
+            lambda: self._quit(keep_recovery=False),
+            message=(
+                "The current document has changes that are not on disk. "
+                "Closing now discards them."
+            ),
+            discard_label="Discard and close",
+        )
+
+    def _quit(self, *, keep_recovery: bool) -> None:
+        try:
+            self.ws.close(autosave=keep_recovery)
+        except Exception:
+            pass
+        window = getattr(self.ws.page, "window", None)
+        if window is None:
+            return
+        try:
+            window.prevent_close = False
+            window.update()
+        except Exception:
+            pass
+        try:
+            self.ws.page.run_task(window.destroy)
+        except Exception:
+            pass
