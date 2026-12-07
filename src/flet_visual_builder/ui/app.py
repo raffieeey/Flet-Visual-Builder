@@ -106,6 +106,7 @@ def build(
         shell.mount(name, panel.control)  # type: ignore[arg-type]
 
     _install_shortcuts(page, ws, actions)
+    _install_close_guard(page, actions)
 
     page.add(shell.root)
     ws.refresh(Refresh.ALL)
@@ -141,6 +142,23 @@ def _install_shortcuts(page: ft.Page, ws: Workspace, actions: FileActions) -> No
     page.on_keyboard_event = on_key
 
 
+def _install_close_guard(page: ft.Page, actions: FileActions) -> None:
+    """Intercept the native close so a dirty document can object first."""
+    window = getattr(page, "window", None)
+    if window is None:
+        return
+
+    def on_window_event(event: ft.WindowEvent) -> None:
+        if event.type == ft.WindowEventType.CLOSE:
+            actions.close_window()
+
+    try:
+        window.prevent_close = True
+        window.on_event = on_window_event
+    except Exception:  # the web target has no native window to intercept
+        pass
+
+
 def main(
     page: ft.Page,
     *,
@@ -148,5 +166,5 @@ def main(
     mode: str = "design",
 ) -> Workspace:
     ws = build(page, path=path, mode=mode)
-    page.on_close = lambda e: ws.close()
+    page.on_close = lambda e: ws.flush_autosave()
     return ws

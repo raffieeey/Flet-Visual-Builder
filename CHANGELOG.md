@@ -3,6 +3,21 @@
 All notable changes to this project. The format follows Keep a Changelog, and versions use
 semantic versioning.
 
+## Unreleased
+
+### Fixed
+
+- **Open no longer replaces unsaved edits silently.** Choosing a project while the current
+  document has unsaved changes now shows the same *Discard unsaved changes?* prompt as New.
+- **Export no longer overwrites an existing `.py` file silently.** Export asks before
+  replacing a file, naming the path it would replace, and files written outside the builder
+  survive unless the replace is confirmed.
+- **Save As asks before replacing another project file.** Saving over the document's own
+  path still writes immediately, as Save should.
+- **Closing the window with unsaved changes asks first.** The native close is intercepted;
+  *Discard and close* drops the recovery copy so the discarded document does not come back
+  on the next launch.
+
 ## 0.3.0
 
 Multi-screen apps with working navigation.
