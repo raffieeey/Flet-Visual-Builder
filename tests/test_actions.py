@@ -104,3 +104,116 @@ def test_export_dialog_and_write(tmp_path: Path) -> None:
     assert target.read_text(encoding="utf-8").startswith(
         '"""Flet Visual Builder export'
     )
+
+
+def _prompts(page: FakePage) -> list[ft.AlertDialog]:
+    return [dialog for dialog in page.dialogs if isinstance(dialog, ft.AlertDialog)]
+
+
+def _saved_template(tmp_path: Path, ws: Workspace, template_id: str) -> Path:
+    project = next(t for t in TEMPLATES if t.id == template_id).builder()
+    target = tmp_path / f"{template_id}.fvb.json"
+    assert ws.repository.save(project, target).ok
+    return target
+
+
+def test_open_with_unsaved_changes_asks_before_discarding(tmp_path: Path) -> None:
+    ws, actions, page = make(tmp_path)
+    target = _saved_template(tmp_path, ws, "login")
+    ws.insert("Text", ws.project.root_ids[0], "controls", 0)  # marks the session dirty
+    before = set(ws.project.nodes)
+
+    actions._open_path(target)
+
+    prompts = _prompts(page)
+    assert len(prompts) == 1, "Open must ask before replacing a dirty document"
+    assert prompts[0].title.value == "Discard unsaved changes?"
+    assert set(ws.project.nodes) == before, "document must survive until Discard"
+    assert ws.project.name == "Welcome"
+
+
+def test_open_keep_editing_leaves_the_document_alone(tmp_path: Path) -> None:
+    ws, actions, page = make(tmp_path)
+    target = _saved_template(tmp_path, ws, "login")
+    ws.insert("Text", ws.project.root_ids[0], "controls", 0)
+    before = set(ws.project.nodes)
+
+    actions._open_path(target)
+    page.dialogs[-1].actions[0].on_click(None)  # Keep editing
+
+    assert set(ws.project.nodes) == before
+    assert ws.session.path is None
+    assert ws.session.dirty is True
+
+
+def test_open_discard_replaces_the_document(tmp_path: Path) -> None:
+    ws, actions, page = make(tmp_path)
+    target = _saved_template(tmp_path, ws, "login")
+    ws.insert("Text", ws.project.root_ids[0], "controls", 0)
+
+    actions._open_path(target)
+    page.dialogs[-1].actions[1].on_click(None)  # Discard
+
+    assert ws.project.name == "Login"
+    assert ws.session.path == target.resolve()
+    assert ws.session.dirty is False
+
+
+def test_open_clean_document_skips_the_prompt(tmp_path: Path) -> None:
+    ws, actions, page = make(tmp_path)
+    target = _saved_template(tmp_path, ws, "login")
+
+    actions._open_path(target)
+
+    assert _prompts(page) == []
+    assert ws.project.name == "Login"
+
+
+def test_export_refuses_to_replace_an_existing_file_silently(
+    tmp_path: Path,
+) -> None:
+    ws, actions, page = make(tmp_path)
+    target = tmp_path / "hand_edited.py"
+    target.write_text("# edited outside the builder\n", encoding="utf-8")
+
+    actions._export_path(target)
+
+    prompts = _prompts(page)
+    assert len(prompts) == 1, "Export must ask before overwriting a file"
+    assert prompts[0].title.value == "Replace existing file?"
+    assert target.read_text(encoding="utf-8") == "# edited outside the builder\n"
+
+
+def test_export_replace_keeps_the_file_untouched(tmp_path: Path) -> None:
+    ws, actions, page = make(tmp_path)
+    target = tmp_path / "hand_edited.py"
+    target.write_text("# edited outside the builder\n", encoding="utf-8")
+
+    actions._export_path(target)
+    page.dialogs[-1].actions[0].on_click(None)  # Keep file
+
+    assert target.read_text(encoding="utf-8") == "# edited outside the builder\n"
+
+
+def test_export_replace_confirms_and_writes(tmp_path: Path) -> None:
+    ws, actions, page = make(tmp_path)
+    target = tmp_path / "hand_edited.py"
+    target.write_text("# edited outside the builder\n", encoding="utf-8")
+
+    actions._export_path(target)
+    page.dialogs[-1].actions[1].on_click(None)  # Replace
+
+    source = target.read_text(encoding="utf-8")
+    assert source.startswith('"""Flet Visual Builder export')
+    assert "ft.run(main)" in source
+
+
+def test_write_export_refuses_existing_files_without_the_prompt(
+    tmp_path: Path,
+) -> None:
+    ws, actions, _ = make(tmp_path)
+    target = tmp_path / "taken.py"
+    target.write_text("# keep me\n", encoding="utf-8")
+
+    assert actions._write_export(target) is False
+    assert target.read_text(encoding="utf-8") == "# keep me\n"

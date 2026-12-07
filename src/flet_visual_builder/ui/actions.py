@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 
 import flet as ft
@@ -36,7 +37,7 @@ class FileActions:
 
     def _open_path(self, path: Path) -> None:
         self._close_dialog()
-        self.ws.open_path(path)
+        self._confirm_discard(lambda: self.ws.open_path(path))
 
     def save(self) -> None:
         if self.ws.session.path is None:
@@ -77,18 +78,62 @@ class FileActions:
 
     def _export_path(self, path: Path) -> None:
         self._close_dialog()
-        self._write_export(path)
-
-    def _write_export(self, raw_path: str | Path) -> None:
-        artifact = self.ws.artifact()
-        if artifact is None:
+        target = self._export_target(path)
+        if target.exists():
+            self._confirm_replace(target)
             return
+        self._write_export(target)
+
+    def _export_target(self, raw_path: str | Path) -> Path:
         path = Path(raw_path).expanduser()
         if path.suffix != ".py":
             path = path.with_suffix(".py")
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(artifact.source, encoding="utf-8")
+        return path
+
+    def _write_export(self, raw_path: str | Path, *, replace: bool = False) -> bool:
+        """Write the generated app, refusing to clobber an existing file.
+
+        ``replace=True`` is only passed after the user approves the replace
+        prompt. Without it the file is opened in "x" mode, so a file that
+        appears between the existence check and the write is left alone too.
+        """
+        artifact = self.ws.artifact()
+        if artifact is None:
+            return False
+        path = self._export_target(raw_path)
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("w" if replace else "x", encoding="utf-8") as handle:
+                handle.write(artifact.source)
+        except FileExistsError:
+            self.ws.toast(f"Export cancelled: {path.name} already exists", "warning")
+            return False
+        except OSError as exc:
+            self.ws.toast(f"Could not export {path.name}: {exc}", "error")
+            return False
         self.ws.toast(f"Exported {path.name}", "success")
+        return True
+
+    def _confirm_replace(self, target: Path) -> None:
+        def replace(event: ft.ControlEvent) -> None:
+            self._close_dialog()
+            self._write_export(target, replace=True)
+
+        self._show(
+            ft.AlertDialog(
+                modal=True,
+                title=ft.Text("Replace existing file?"),
+                content=ft.Text(
+                    f"{target} already exists. Exporting replaces it, including "
+                    "any changes made outside this builder."
+                ),
+                actions=[
+                    ft.TextButton("Keep file", on_click=lambda e: self._close_dialog()),
+                    ft.TextButton("Replace", on_click=replace),
+                ],
+                actions_alignment=ft.MainAxisAlignment.END,
+            )
+        )
 
     # ── dialogs ───────────────────────────────────────────────────────
     def new_document(self) -> None:
@@ -123,13 +168,21 @@ class FileActions:
             self.ws.new_document(project)
             self.ws.toast(f"Started from {project.name}", "success")
 
+        self._confirm_discard(replace_document)
+
+    def _confirm_discard(self, proceed: Callable[[], object]) -> None:
+        """Run ``proceed``, first asking when the document is dirty.
+
+        Shared by New and Open so both replace the editor through the same
+        prompt instead of silently dropping unsaved changes.
+        """
         if not self.ws.session.dirty:
-            replace_document()
+            proceed()
             return
 
         def discard(event: ft.ControlEvent) -> None:
             self._close_dialog()
-            replace_document()
+            proceed()
 
         self._show(
             ft.AlertDialog(
